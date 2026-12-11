@@ -20,7 +20,7 @@
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["BacklogMcp"] }],
   // Secrets (BACKLOG_OAUTH_CLIENT_ID, BACKLOG_OAUTH_CLIENT_SECRET) are set with `wrangler secret put`, never here.
   "vars": {
-    "BACKLOG_DOMAIN": "CHANGE_ME.backlog.com",
+    "BACKLOG_DOMAIN": "sustechinc.backlog.com",
     "PUBLIC_HOSTNAME": "backlog-mcp.goldenharvest.workers.dev",
     "MCP_SERVER_BASE_URL": "https://backlog-mcp.goldenharvest.workers.dev"
   }
