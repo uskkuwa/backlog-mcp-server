@@ -10,7 +10,7 @@
     {
       "class_name": "BacklogMcp",
       "image": "registry.cloudflare.com/2095b0a6b63401c5842e7a1e164c60b9/backlog-mcp:v0.24.3",
-      "instance_type": "basic",
+      "instance_type": "lite",
       "max_instances": 1
     }
   ],

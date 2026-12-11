@@ -13,8 +13,8 @@ const PORT = 3333;
 
 export class BacklogMcp extends Container<Env> {
   defaultPort = PORT;
-  // OAuth clients and tokens live in process memory: an idle stop would log everyone out.
-  sleepAfter = '720h';
+  // OAuth clients and tokens live in process memory: an idle stop logs everyone out, so this trades reconnecting for cost.
+  sleepAfter = '1h';
 
   constructor(ctx: DurableObjectState<{}>, env: Env) {
     super(ctx, env);
