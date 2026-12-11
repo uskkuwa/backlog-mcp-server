@@ -1,0 +1,26 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "backlog-mcp",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-09-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "containers": [
+    {
+      "class_name": "BacklogMcp",
+      "image": "../../Dockerfile",
+      "image_build_context": "../..",
+      "instance_type": "basic",
+      "max_instances": 1
+    }
+  ],
+  "durable_objects": {
+    "bindings": [{ "name": "BACKLOG_MCP", "class_name": "BacklogMcp" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["BacklogMcp"] }],
+  // Secrets (BACKLOG_OAUTH_CLIENT_ID, BACKLOG_OAUTH_CLIENT_SECRET) are set with `wrangler secret put`, never here.
+  "vars": {
+    "BACKLOG_DOMAIN": "CHANGE_ME.backlog.com",
+    "PUBLIC_HOSTNAME": "CHANGE_ME",
+    "MCP_SERVER_BASE_URL": "https://CHANGE_ME"
+  }
+}
