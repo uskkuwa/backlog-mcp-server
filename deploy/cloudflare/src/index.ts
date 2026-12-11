@@ -18,7 +18,7 @@ export class BacklogMcp extends Container<Env> {
 
   constructor(ctx: DurableObjectState<{}>, env: Env) {
     super(ctx, env);
-    this.envVars = {
+    const vars: Record<string, string | undefined> = {
       MCP_TRANSPORT: 'http',
       MCP_HTTP_HOST: '0.0.0.0',
       MCP_HTTP_PORT: String(PORT),
@@ -28,6 +28,9 @@ export class BacklogMcp extends Container<Env> {
       BACKLOG_OAUTH_CLIENT_ID: env.BACKLOG_OAUTH_CLIENT_ID,
       BACKLOG_OAUTH_CLIENT_SECRET: env.BACKLOG_OAUTH_CLIENT_SECRET,
     };
+    this.envVars = Object.fromEntries(
+      Object.entries(vars).filter(([, v]) => v !== undefined)
+    ) as Record<string, string>;
   }
 }
 

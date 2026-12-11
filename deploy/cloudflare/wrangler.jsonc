@@ -4,11 +4,12 @@
   "main": "src/index.ts",
   "compatibility_date": "2025-09-01",
   "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "preview_urls": false,
   "containers": [
     {
       "class_name": "BacklogMcp",
-      "image": "../../Dockerfile",
-      "image_build_context": "../..",
+      "image": "registry.cloudflare.com/2095b0a6b63401c5842e7a1e164c60b9/backlog-mcp:v0.24.3",
       "instance_type": "basic",
       "max_instances": 1
     }
@@ -20,7 +21,7 @@
   // Secrets (BACKLOG_OAUTH_CLIENT_ID, BACKLOG_OAUTH_CLIENT_SECRET) are set with `wrangler secret put`, never here.
   "vars": {
     "BACKLOG_DOMAIN": "CHANGE_ME.backlog.com",
-    "PUBLIC_HOSTNAME": "CHANGE_ME",
-    "MCP_SERVER_BASE_URL": "https://CHANGE_ME"
+    "PUBLIC_HOSTNAME": "backlog-mcp.goldenharvest.workers.dev",
+    "MCP_SERVER_BASE_URL": "https://backlog-mcp.goldenharvest.workers.dev"
   }
 }
