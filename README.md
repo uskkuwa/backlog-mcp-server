@@ -189,6 +189,22 @@ The server implements the [MCP Third-Party Authorization Flow](https://modelcont
 
 > **Note:** `BACKLOG_API_KEY` is **not required** when OAuth is enabled — each user authenticates with their own Backlog account.
 
+#### Keeping sign-ins across restarts
+
+Set `MCP_OAUTH_STORE_PATH` (or `--oauth-store-path`) to a file on persistent storage, for example a Docker volume. Client registrations and tokens are then kept in that SQLite file, and users stay signed in when the server restarts or is redeployed. Without it they are held in memory, and every restart makes each user sign in again.
+
+```bash
+docker run -d -p 3333:3333 -v backlog-mcp-data:/data \
+  -e MCP_OAUTH_STORE_PATH=/data/oauth.db \
+  -e BACKLOG_DOMAIN -e BACKLOG_OAUTH_CLIENT_ID -e BACKLOG_OAUTH_CLIENT_SECRET -e MCP_SERVER_BASE_URL \
+  ghcr.io/nulab/backlog-mcp-server node build/index.js \
+  --transport http --http-host 0.0.0.0 --http-allowed-hosts mcp.example.com
+```
+
+Backlog tokens in the file are encrypted with a key derived from `BACKLOG_OAUTH_CLIENT_SECRET`, and MCP tokens are stored only as hashes. Changing the client secret therefore makes every user sign in again. The file needs Node.js 22.13 or later (`node:sqlite`), and one server process at a time.
+
+The server refreshes each user's Backlog access token itself before it expires, so an MCP client only has to refresh its own token. MCP access tokens last one hour, and refresh tokens 90 days from their last use.
+
 #### Example
 
 ```bash
@@ -226,7 +242,7 @@ without declaring itself, is rejected with `invalid_client_metadata`.
 > **Limitations:**
 >
 > - OAuth mode currently supports a single Backlog organization. It is not compatible with the multi-organization configuration.
-> - Client registrations and tokens are stored in memory and will be lost on server restart.
+> - Without `MCP_OAUTH_STORE_PATH`, client registrations and tokens are stored in memory and will be lost on server restart.
 
 ## Tool Configuration
 

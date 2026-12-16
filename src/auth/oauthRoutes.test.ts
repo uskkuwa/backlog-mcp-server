@@ -1,16 +1,15 @@
 import { describe, it, expect, vi, beforeEach } from 'vite-plus/test';
 import { createHash } from 'node:crypto';
 import { createOAuthRoutes } from './oauthRoutes.js';
-import { createTokenStore, type TokenStore } from './tokenStore.js';
+import {
+  createTokenStore,
+  REFRESH_REUSE_GRACE_MS,
+  type TokenStore,
+} from './tokenStore.js';
 import type { BacklogOAuthConfig } from './backlogOAuthConfig.js';
 
-// The real error class and failure predicates: the routes branch on them. Only network calls are mocked.
-vi.mock('./backlogOAuthClient.js', async (importOriginal) => {
-  const { BacklogTokenError, isGrantGone } =
-    await importOriginal<typeof import('./backlogOAuthClient.js')>();
+vi.mock('./backlogOAuthClient.js', () => {
   return {
-    BacklogTokenError,
-    isGrantGone,
     buildBacklogAuthorizationUrl: vi.fn(
       (_config: unknown, _redirect: unknown, state: string) =>
         `https://example.backlog.com/OAuth2AccessRequest.action?state=${state}`
@@ -20,12 +19,6 @@ vi.mock('./backlogOAuthClient.js', async (importOriginal) => {
       token_type: 'bearer',
       expires_in: 3600,
       refresh_token: 'bl-refresh',
-    }),
-    refreshBacklogToken: vi.fn().mockResolvedValue({
-      access_token: 'bl-new-access',
-      token_type: 'bearer',
-      expires_in: 3600,
-      refresh_token: 'bl-new-refresh',
     }),
   };
 });
@@ -394,6 +387,25 @@ describe('createOAuthRoutes', () => {
   });
 
   describe('POST /token', () => {
+    function seedRefreshToken(
+      token: string,
+      clientId: string,
+      expiresAt = Date.now() + 90 * 24 * 60 * 60 * 1000
+    ) {
+      const grantId = store.createGrant(
+        clientId,
+        {
+          access_token: 'bl-at',
+          token_type: 'bearer',
+          expires_in: 3600,
+          refresh_token: 'bl-rt',
+        },
+        Date.now() + 3600_000
+      );
+      store.storeMcpRefreshToken(token, { grantId, clientId, expiresAt });
+      return grantId;
+    }
+
     function makePkce() {
       const verifier = 'test-code-verifier-value-here';
       const challenge = createHash('sha256')
@@ -454,14 +466,10 @@ describe('createOAuthRoutes', () => {
         });
 
         expect(res.status).toBe(200);
-        const json = (await res.json()) as {
-          access_token: string;
-          expires_in: number;
-        };
+        const json = (await res.json()) as { access_token: string };
 
-        expect(json.expires_in).toBe(3600 - REDEEM_DELAY_MS / 1000);
-
-        expect(store.getMcpToken(json.access_token)?.expiresAt).toBe(
+        const grantId = store.getMcpToken(json.access_token)!.grantId;
+        expect(store.getGrant(grantId)?.backlogAccessTokenExpiresAt).toBe(
           realExpiry
         );
       } finally {
@@ -576,11 +584,7 @@ describe('createOAuthRoutes', () => {
         redirect_uris: ['https://client.example.com/cb'],
       });
 
-      store.storeMcpRefreshToken('mcp-refresh-exp', {
-        backlogRefreshToken: 'bl-refresh',
-        clientId: 'c1',
-        expiresAt: Date.now() - 1000,
-      });
+      seedRefreshToken('mcp-refresh-exp', 'c1', Date.now() - 1000);
 
       const body = new URLSearchParams({
         grant_type: 'refresh_token',
@@ -684,222 +688,92 @@ describe('createOAuthRoutes', () => {
       expect(json.error).toBe('invalid_grant');
     });
 
-    it('refreshes a token and returns new opaque MCP tokens', async () => {
-      store.registerClient({
-        client_id: 'c1',
-        client_secret: 's1',
-        client_id_issued_at: 0,
-        client_secret_expires_at: 0,
-        redirect_uris: ['https://client.example.com/cb'],
+    describe('refresh_token grant', () => {
+      beforeEach(() => {
+        store.registerClient({
+          client_id: 'c1',
+          client_secret: 's1',
+          client_id_issued_at: 0,
+          client_secret_expires_at: 0,
+          redirect_uris: ['https://client.example.com/cb'],
+        });
       });
 
-      store.storeMcpRefreshToken('mcp-refresh-1', {
-        backlogRefreshToken: 'bl-refresh',
-        clientId: 'c1',
-        expiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000,
+      const refresh = (refreshToken: string, clientId = 'c1') =>
+        app.request('/token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({
+            grant_type: 'refresh_token',
+            client_id: clientId,
+            client_secret: 's1',
+            refresh_token: refreshToken,
+          }).toString(),
+        });
+
+      it('issues new opaque MCP tokens on the same grant', async () => {
+        const grantId = seedRefreshToken('mcp-refresh-1', 'c1');
+
+        const res = await refresh('mcp-refresh-1');
+
+        expect(res.status).toBe(200);
+        const json = await res.json();
+        expect(json.refresh_token).not.toBe('mcp-refresh-1');
+        expect(json.expires_in).toBe(3600);
+        expect(store.getMcpToken(json.access_token)?.grantId).toBe(grantId);
       });
 
-      const body = new URLSearchParams({
-        grant_type: 'refresh_token',
-        client_id: 'c1',
-        client_secret: 's1',
-        refresh_token: 'mcp-refresh-1',
+      it('rejects invalid refresh token', async () => {
+        const res = await refresh('unknown-refresh');
+        expect(res.status).toBe(400);
+        expect((await res.json()).error).toBe('invalid_grant');
       });
 
-      const res = await app.request('/token', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: body.toString(),
-      });
-      expect(res.status).toBe(200);
-      const json = await res.json();
-      expect(json.access_token).toBeDefined();
-      expect(json.refresh_token).toBeDefined();
-      expect(json.access_token).not.toBe('bl-new-access');
-      expect(json.refresh_token).not.toBe('bl-new-refresh');
-    });
+      it('rejects a refresh token issued to a different client and leaves it usable', async () => {
+        store.registerClient({
+          client_id: 'c2',
+          client_secret: 's1',
+          client_id_issued_at: 0,
+          client_secret_expires_at: 0,
+          redirect_uris: ['https://client.example.com/cb'],
+        });
+        seedRefreshToken('mcp-refresh-2', 'c1');
 
-    it('rejects invalid refresh token', async () => {
-      store.registerClient({
-        client_id: 'c1',
-        client_id_issued_at: 0,
-        client_secret_expires_at: 0,
-        redirect_uris: ['https://client.example.com/cb'],
+        expect((await refresh('mcp-refresh-2', 'c2')).status).toBe(400);
+        expect((await refresh('mcp-refresh-2')).status).toBe(200);
       });
 
-      const body = new URLSearchParams({
-        grant_type: 'refresh_token',
-        client_id: 'c1',
-        refresh_token: 'unknown-refresh',
+      it('accepts the same refresh token again within the grace period', async () => {
+        seedRefreshToken('mcp-refresh-1', 'c1');
+
+        const first = await refresh('mcp-refresh-1');
+        const retry = await refresh('mcp-refresh-1');
+
+        expect(first.status).toBe(200);
+        expect(retry.status).toBe(200);
+        const { refresh_token: firstSuccessor } = await first.json();
+        expect((await refresh(firstSuccessor)).status).toBe(200);
       });
 
-      const res = await app.request('/token', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: body.toString(),
+      it('revokes the grant when a rotated refresh token is replayed later', async () => {
+        vi.useFakeTimers();
+        try {
+          const grantId = seedRefreshToken('mcp-refresh-1', 'c1');
+          const { refresh_token: successor } = await (
+            await refresh('mcp-refresh-1')
+          ).json();
+
+          vi.advanceTimersByTime(REFRESH_REUSE_GRACE_MS + 1000);
+          const replay = await refresh('mcp-refresh-1');
+
+          expect(replay.status).toBe(400);
+          expect((await replay.json()).error).toBe('invalid_grant');
+          expect(store.getGrant(grantId)).toBeUndefined();
+          expect((await refresh(successor)).status).toBe(400);
+        } finally {
+          vi.useRealTimers();
+        }
       });
-      expect(res.status).toBe(400);
-      const json = await res.json();
-      expect(json.error).toBe('invalid_grant');
-    });
-
-    it('rejects refresh token issued to different client', async () => {
-      store.registerClient({
-        client_id: 'c1',
-        client_id_issued_at: 0,
-        client_secret_expires_at: 0,
-        redirect_uris: ['https://client.example.com/cb'],
-      });
-
-      store.storeMcpRefreshToken('mcp-refresh-2', {
-        backlogRefreshToken: 'bl-refresh',
-        clientId: 'other-client',
-        expiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000,
-      });
-
-      const body = new URLSearchParams({
-        grant_type: 'refresh_token',
-        client_id: 'c1',
-        refresh_token: 'mcp-refresh-2',
-      });
-
-      const res = await app.request('/token', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: body.toString(),
-      });
-      expect(res.status).toBe(400);
-    });
-
-    it('restores refresh token when upstream refresh fails', async () => {
-      const { refreshBacklogToken } = await import('./backlogOAuthClient.js');
-      (refreshBacklogToken as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
-        new Error('Backlog 503')
-      );
-
-      store.registerClient({
-        client_id: 'c1',
-        client_secret: 's1',
-        client_id_issued_at: 0,
-        client_secret_expires_at: 0,
-        redirect_uris: ['https://client.example.com/cb'],
-      });
-
-      store.storeMcpRefreshToken('mcp-refresh-retry', {
-        backlogRefreshToken: 'bl-refresh',
-        clientId: 'c1',
-        expiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000,
-      });
-
-      const body = new URLSearchParams({
-        grant_type: 'refresh_token',
-        client_id: 'c1',
-        client_secret: 's1',
-        refresh_token: 'mcp-refresh-retry',
-      });
-
-      const res = await app.request('/token', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: body.toString(),
-      });
-      expect(res.status).toBe(503);
-
-      const restored = store.consumeMcpRefreshToken('mcp-refresh-retry');
-      expect(restored).toBeDefined();
-      expect(restored!.backlogRefreshToken).toBe('bl-refresh');
-    });
-
-    // A grant Backlog has permanently discarded must lead to re-authorization, not endless 503 retries.
-    it('answers invalid_grant when Backlog says the grant is gone', async () => {
-      const { refreshBacklogToken, BacklogTokenError } =
-        await import('./backlogOAuthClient.js');
-      (refreshBacklogToken as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
-        new BacklogTokenError(
-          'Backlog token refresh failed (400): {"error":"invalid_grant"}',
-          400,
-          'invalid_grant'
-        )
-      );
-
-      store.registerClient({
-        client_id: 'c1',
-        client_secret: 's1',
-        client_id_issued_at: 0,
-        client_secret_expires_at: 0,
-        redirect_uris: ['https://client.example.com/cb'],
-      });
-
-      store.storeMcpRefreshToken('mcp-refresh-revoked', {
-        backlogRefreshToken: 'bl-refresh',
-        clientId: 'c1',
-        expiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000,
-      });
-
-      const body = new URLSearchParams({
-        grant_type: 'refresh_token',
-        client_id: 'c1',
-        client_secret: 's1',
-        refresh_token: 'mcp-refresh-revoked',
-      });
-
-      const res = await app.request('/token', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: body.toString(),
-      });
-
-      expect(res.status).toBe(400);
-      expect((await res.json()).error).toBe('invalid_grant');
-
-      // Not restored: Backlog has disowned it, so the next attempt would get the same dead credential.
-      expect(
-        store.consumeMcpRefreshToken('mcp-refresh-revoked')
-      ).toBeUndefined();
-    });
-
-    // `invalid_client` rejects this server's credentials, not the grant; `invalid_grant` would
-    // send every client into an authorization that fails the same way.
-    it('treats a rejected client secret as transient and restores the token', async () => {
-      const { refreshBacklogToken, BacklogTokenError } =
-        await import('./backlogOAuthClient.js');
-      (refreshBacklogToken as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
-        new BacklogTokenError(
-          'Backlog token refresh failed (401): {"error":"invalid_client"}',
-          401,
-          'invalid_client'
-        )
-      );
-
-      store.registerClient({
-        client_id: 'c1',
-        client_secret: 's1',
-        client_id_issued_at: 0,
-        client_secret_expires_at: 0,
-        redirect_uris: ['https://client.example.com/cb'],
-      });
-
-      store.storeMcpRefreshToken('mcp-refresh-401', {
-        backlogRefreshToken: 'bl-refresh',
-        clientId: 'c1',
-        expiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000,
-      });
-
-      const body = new URLSearchParams({
-        grant_type: 'refresh_token',
-        client_id: 'c1',
-        client_secret: 's1',
-        refresh_token: 'mcp-refresh-401',
-      });
-
-      const res = await app.request('/token', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: body.toString(),
-      });
-
-      expect(res.status).toBe(503);
-      expect(store.consumeMcpRefreshToken('mcp-refresh-401')).toBeDefined();
     });
 
     it('rejects unsupported grant_type', async () => {

@@ -162,6 +162,22 @@ MCPサーバーをネットワーク経由で公開する場合、OAuth 2.0認�
 
 > **注意:** OAuth有効時は `BACKLOG_API_KEY` は**不要**です。各ユーザーが自分のBacklogアカウントで認証します。
 
+#### 再起動してもサインインを保つ
+
+`MCP_OAUTH_STORE_PATH`（または `--oauth-store-path`）に、Dockerボリュームなど永続ストレージ上のファイルを指定します。クライアント登録とトークンがそのSQLiteファイルに保存され、サーバーの再起動や再デプロイ後もユーザーはサインインしたままになります。指定しない場合はメモリに保持され、再起動のたびに全ユーザーがサインインし直す必要があります。
+
+```bash
+docker run -d -p 3333:3333 -v backlog-mcp-data:/data \
+  -e MCP_OAUTH_STORE_PATH=/data/oauth.db \
+  -e BACKLOG_DOMAIN -e BACKLOG_OAUTH_CLIENT_ID -e BACKLOG_OAUTH_CLIENT_SECRET -e MCP_SERVER_BASE_URL \
+  ghcr.io/nulab/backlog-mcp-server node build/index.js \
+  --transport http --http-host 0.0.0.0 --http-allowed-hosts mcp.example.com
+```
+
+ファイル内のBacklogトークンは `BACKLOG_OAUTH_CLIENT_SECRET` から導いた鍵で暗号化され、MCPトークンはハッシュだけが保存されます。そのため Client Secret を変更すると全ユーザーのサインインし直しが必要です。Node.js 22.13以降（`node:sqlite`）が必要で、同時に使えるサーバープロセスは1つです。
+
+各ユーザーのBacklogアクセストークンは期限切れの前にサーバーが自分で更新するため、MCPクライアントは自分のトークンを更新するだけで済みます。MCPのアクセストークンは1時間、リフレッシュトークンは最後に使ってから90日有効です。
+
 #### 使用例
 
 ```bash
@@ -199,7 +215,7 @@ MCP認可仕様に対応するMCPクライアントは、これらのエンド�
 > **制約事項:**
 >
 > - OAuthモードは現在、単一のBacklog組織のみをサポートしています。複数組織設定との併用はできません。
-> - クライアント登録やトークンはメモリ内に保持されるため、サーバー再起動時に失われます。
+> - `MCP_OAUTH_STORE_PATH` を指定しない場合、クライアント登録やトークンはメモリ内に保持されるため、サーバー再起動時に失われます。
 
 ## ツール設定
 

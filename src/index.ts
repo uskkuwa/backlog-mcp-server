@@ -4,7 +4,6 @@ import { default as env } from 'env-var';
 import yargs from 'yargs';
 import { hideBin } from 'yargs/helpers';
 import { getBacklogOAuthConfig } from './auth/backlogOAuthConfig.js';
-import { createTokenStore } from './auth/tokenStore.js';
 import { createDescriptionHelper } from './createDescriptionHelper.js';
 import { loadDescriptionOverrides } from './loadDescriptionOverrides.js';
 import { createBacklogMcpServer } from './createBacklogMcpServer.js';
@@ -93,6 +92,12 @@ const argv = yargs(hideBin(process.argv))
       'Comma-separated allowed Origin header hostnames for browser-based clients. Defaults to the localhost set on a loopback bind, and to no Origin check otherwise',
     default: env.get('MCP_HTTP_ALLOWED_ORIGINS').default('').asString(),
   })
+  .option('oauth-store-path', {
+    type: 'string',
+    describe:
+      'SQLite file that keeps OAuth clients and tokens across restarts. Without it they are held in memory and every restart forces users to sign in again',
+    default: env.get('MCP_OAUTH_STORE_PATH').default('').asString(),
+  })
   .option('max-tokens', {
     type: 'number',
     describe: 'Maximum number of tokens allowed in the response',
@@ -148,7 +153,13 @@ const clientRegistry = oauthConfig
   : createBacklogClientRegistry();
 const backlog = clientRegistry.createScopedClient();
 
-const tokenStore = oauthConfig ? createTokenStore() : undefined;
+// Imported only for OAuth: `node:sqlite` prints an experimental warning on Node 22.
+const tokenStore = oauthConfig
+  ? (await import('./auth/tokenStore.js')).createTokenStore({
+      path: argv.oauthStorePath || undefined,
+      secret: oauthConfig.clientSecret,
+    })
+  : undefined;
 let cleanupTimer: ReturnType<typeof setInterval> | undefined;
 if (tokenStore) {
   cleanupTimer = setInterval(() => tokenStore.cleanup(), 5 * 60 * 1000);
@@ -232,6 +243,11 @@ async function main() {
   }
 
   if (argv.transport === 'http') {
+    if (oauthConfig && !argv.oauthStorePath) {
+      logger.warn(
+        'OAuth tokens are kept in memory. Set MCP_OAUTH_STORE_PATH so that a restart does not force every user to sign in again.'
+      );
+    }
     const httpPath = normalizeHttpPath(argv.httpPath);
     const parseHostList = (raw?: string): string[] | undefined =>
       raw && raw.trim().length > 0
@@ -257,16 +273,16 @@ async function main() {
       tokenStore,
     });
 
-    process.once('SIGINT', () => {
+    const stop = () => {
       void shutdown()
         .catch((err) => logger.error({ err }, 'Error during shutdown'))
-        .finally(() => process.exit(0));
-    });
-    process.once('SIGTERM', () => {
-      void shutdown()
-        .catch((err) => logger.error({ err }, 'Error during shutdown'))
-        .finally(() => process.exit(0));
-    });
+        .finally(() => {
+          tokenStore?.close();
+          process.exit(0);
+        });
+    };
+    process.once('SIGINT', stop);
+    process.once('SIGTERM', stop);
 
     logger.info(
       {
@@ -275,6 +291,7 @@ async function main() {
         port: argv.httpPort,
         path: httpPath,
         oauth: !!oauthConfig,
+        oauthStore: oauthConfig ? argv.oauthStorePath || 'memory' : undefined,
       },
       oauthConfig
         ? 'Backlog MCP Server listening (Streamable HTTP + OAuth)'

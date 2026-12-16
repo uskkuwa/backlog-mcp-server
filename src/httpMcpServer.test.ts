@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vite-plus/test';
+import { describe, it, expect, afterEach, vi } from 'vite-plus/test';
 import { request as httpRequest } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { z } from 'zod';
@@ -11,6 +11,14 @@ import {
   wrapServerWithToolRegistry,
   type BacklogMCPServer,
 } from './utils/wrapServerWithToolRegistry.js';
+
+// Keeps the bearer middleware off the network.
+vi.mock('./auth/backlogOAuthClient.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./auth/backlogOAuthClient.js')>()),
+  verifyBacklogToken: vi
+    .fn()
+    .mockResolvedValue({ id: 1, userId: 'u', name: 'u' }),
+}));
 
 // The 2026-07-28 request envelope, carried in `_meta` on every request now
 // that there is no `initialize` handshake to negotiate it once.
@@ -326,16 +334,21 @@ describe('runHttpMcpServer', () => {
       });
 
     const seed = (store: ReturnType<typeof createTokenStore>) => {
+      const grantId = store.createGrant(
+        'c1',
+        {
+          access_token: 'bl-token',
+          token_type: 'bearer',
+          expires_in: 3600,
+          refresh_token: 'bl-refresh',
+        },
+        Date.now() + 3600_000
+      );
       store.storeMcpToken('mcp-token', {
-        backlogAccessToken: 'bl-token',
+        grantId,
         clientId: 'c1',
         expiresAt: Date.now() + 3600_000,
       });
-      store.cacheVerification(
-        'mcp-token',
-        { token: 'bl-token', clientId: '1', scopes: [], expiresAt: 0 },
-        300_000
-      );
     };
 
     const callTool = (port: number) =>
@@ -377,7 +390,6 @@ describe('runHttpMcpServer', () => {
 
       expect(res.status).toBe(401);
       expect(store.getMcpToken('mcp-token')).toBeUndefined();
-      expect(store.getCachedVerification('mcp-token')).toBeUndefined();
     });
   });
 });

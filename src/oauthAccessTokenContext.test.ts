@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vite-plus/test';
+import { describe, it, expect, afterEach, vi } from 'vite-plus/test';
 import { request as httpRequest } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { z } from 'zod';
@@ -11,6 +11,14 @@ import {
   wrapServerWithToolRegistry,
   type BacklogMCPServer,
 } from './utils/wrapServerWithToolRegistry.js';
+
+// Keeps the bearer middleware off the network.
+vi.mock('./auth/backlogOAuthClient.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./auth/backlogOAuthClient.js')>()),
+  verifyBacklogToken: vi
+    .fn()
+    .mockResolvedValue({ id: 1, userId: 'u', name: 'u' }),
+}));
 
 // OAuth tools read the access token from AsyncLocalStorage at tool time. If the SDK ever
 // resolved `fetch` before running the tool, every OAuth tool call would fail.
@@ -88,22 +96,21 @@ describe('OAuth access token reaches the tool through AsyncLocalStorage', () => 
 
   const start = async (enableJsonResponse: boolean): Promise<number> => {
     const tokenStore = createTokenStore();
+    const grantId = tokenStore.createGrant(
+      'c1',
+      {
+        access_token: BACKLOG_TOKEN,
+        token_type: 'bearer',
+        expires_in: 3600,
+        refresh_token: 'backlog-refresh-token-1',
+      },
+      Date.now() + 3600_000
+    );
     tokenStore.storeMcpToken(MCP_TOKEN, {
-      backlogAccessToken: BACKLOG_TOKEN,
+      grantId,
       clientId: 'c1',
       expiresAt: Date.now() + 60_000,
     });
-    // Pre-seeded so the bearer middleware does not call out to Backlog.
-    tokenStore.cacheVerification(
-      MCP_TOKEN,
-      {
-        token: BACKLOG_TOKEN,
-        clientId: 'c1',
-        scopes: [],
-        expiresAt: Math.floor(Date.now() / 1000) + 60,
-      },
-      60_000
-    );
 
     const handle = await runHttpMcpServer({
       host: '127.0.0.1',
