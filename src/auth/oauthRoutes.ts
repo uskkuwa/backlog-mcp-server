@@ -4,17 +4,13 @@ import type { BacklogOAuthConfig } from './backlogOAuthConfig.js';
 import {
   buildBacklogAuthorizationUrl,
   exchangeBacklogCode,
-  isGrantGone,
-  refreshBacklogToken,
 } from './backlogOAuthClient.js';
 import type { TokenStore, OAuthClientInfo } from './tokenStore.js';
 import { logger } from '../utils/logger.js';
 
 const AUTH_CODE_TTL_MS = 10 * 60 * 1000;
-const REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
-
-const remainingSeconds = (expiresAt: number): number =>
-  Math.max(0, Math.floor((expiresAt - Date.now()) / 1000));
+const ACCESS_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const REFRESH_TOKEN_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 const LOCALHOST_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
 const SUPPORTED_AUTH_METHODS = ['client_secret_post', 'none'];
 
@@ -75,6 +71,31 @@ export function createOAuthRoutes(
   const { serverBaseUrl } = config;
   const callbackUrl = `${serverBaseUrl}/callback`;
   const resourceUri = `${serverBaseUrl}${mcpPath}`;
+
+  // The Backlog token behind the grant is refreshed by the server on use, so these
+  // lifetimes are independent of Backlog's one-hour access token.
+  const issueTokens = (grantId: string, clientId: string) => {
+    const accessToken = randomBytes(32).toString('hex');
+    const refreshToken = randomBytes(32).toString('hex');
+    const now = Date.now();
+    store.storeMcpToken(accessToken, {
+      grantId,
+      clientId,
+      expiresAt: now + ACCESS_TOKEN_TTL_MS,
+    });
+    store.storeMcpRefreshToken(refreshToken, {
+      grantId,
+      clientId,
+      expiresAt: now + REFRESH_TOKEN_TTL_MS,
+    });
+    store.touchClient(clientId);
+    return {
+      access_token: accessToken,
+      token_type: 'bearer',
+      expires_in: ACCESS_TOKEN_TTL_MS / 1000,
+      refresh_token: refreshToken,
+    };
+  };
 
   // RFC 8414 — OAuth Authorization Server Metadata
   app.get('/.well-known/oauth-authorization-server', (c) => {
@@ -469,27 +490,12 @@ export function createOAuthRoutes(
         );
       }
 
-      const mcpAccessToken = randomBytes(32).toString('hex');
-      const mcpRefreshToken = randomBytes(32).toString('hex');
-
-      store.storeMcpToken(mcpAccessToken, {
-        backlogAccessToken: entry.backlogTokens.access_token,
+      const grantId = store.createGrant(
         clientId,
-        expiresAt: entry.backlogAccessTokenExpiresAt,
-      });
-      store.storeMcpRefreshToken(mcpRefreshToken, {
-        backlogRefreshToken: entry.backlogTokens.refresh_token,
-        clientId,
-        expiresAt: Date.now() + REFRESH_TOKEN_TTL_MS,
-      });
-
-      return c.json({
-        access_token: mcpAccessToken,
-        token_type: 'bearer',
-        // Remaining lifetime, not the original duration, or the client would refresh too late.
-        expires_in: remainingSeconds(entry.backlogAccessTokenExpiresAt),
-        refresh_token: mcpRefreshToken,
-      });
+        entry.backlogTokens,
+        entry.backlogAccessTokenExpiresAt
+      );
+      return c.json(issueTokens(grantId, clientId));
     }
 
     if (grantType === 'refresh_token') {
@@ -501,15 +507,15 @@ export function createOAuthRoutes(
         );
       }
 
-      const refreshEntry = store.consumeMcpRefreshToken(refreshToken);
-      if (!refreshEntry) {
+      const redemption = store.redeemMcpRefreshToken(refreshToken, clientId);
+      if (!redemption) {
         return c.json(
           oauthError('invalid_grant', 'Invalid or expired refresh token'),
           400
         );
       }
 
-      if (refreshEntry.clientId !== clientId) {
+      if (redemption.status === 'wrong_client') {
         return c.json(
           oauthError(
             'invalid_grant',
@@ -519,56 +525,33 @@ export function createOAuthRoutes(
         );
       }
 
-      try {
-        const tokens = await refreshBacklogToken(
-          config,
-          refreshEntry.backlogRefreshToken
+      // RFC 9700 §4.14.2 — a rotated refresh token presented again may be a stolen
+      // copy, so the whole grant is revoked.
+      if (redemption.status === 'replayed') {
+        logger.warn(
+          { clientId },
+          'A rotated refresh token was presented again; revoking the grant'
         );
-
-        const mcpAccessToken = randomBytes(32).toString('hex');
-        const mcpRefreshToken = randomBytes(32).toString('hex');
-
-        store.storeMcpToken(mcpAccessToken, {
-          backlogAccessToken: tokens.access_token,
-          clientId,
-          expiresAt: Date.now() + tokens.expires_in * 1000,
-        });
-        store.storeMcpRefreshToken(mcpRefreshToken, {
-          backlogRefreshToken: tokens.refresh_token,
-          clientId,
-          expiresAt: Date.now() + REFRESH_TOKEN_TTL_MS,
-        });
-
-        return c.json({
-          access_token: mcpAccessToken,
-          token_type: 'bearer',
-          expires_in: tokens.expires_in,
-          refresh_token: mcpRefreshToken,
-        });
-      } catch (err) {
-        // A dead grant stays consumed (Backlog already disowned it); any other failure leaves the
-        // grant's fate unknown, so the entry is restored and the client is told to retry.
-        if (isGrantGone(err)) {
-          logger.warn(
-            { err, clientId },
-            'Backlog no longer recognizes the refresh grant; the client must authorize again'
-          );
-          return c.json(
-            oauthError(
-              'invalid_grant',
-              'Backlog no longer recognizes this grant. A new authorization is required.'
-            ),
-            400
-          );
-        }
-
-        logger.error({ err }, 'Failed to refresh Backlog token');
-        store.storeMcpRefreshToken(refreshToken, refreshEntry);
+        store.deleteGrant(redemption.grantId);
         return c.json(
-          oauthError('server_error', 'Failed to refresh upstream token'),
-          503
+          oauthError('invalid_grant', 'Invalid or expired refresh token'),
+          400
         );
       }
+
+      const { grantId } = redemption;
+      // An unreadable grant (sealed under a previous client secret) cannot reach Backlog.
+      if (!store.getGrant(grantId)) {
+        return c.json(
+          oauthError(
+            'invalid_grant',
+            'This grant is no longer usable. A new authorization is required.'
+          ),
+          400
+        );
+      }
+
+      return c.json(issueTokens(grantId, clientId));
     }
 
     return c.json(
