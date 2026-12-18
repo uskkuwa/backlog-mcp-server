@@ -203,7 +203,7 @@ docker run -d -p 3333:3333 -v backlog-mcp-data:/data \
 
 Backlog tokens in the file are encrypted with a key derived from `BACKLOG_OAUTH_CLIENT_SECRET`, and MCP tokens are stored only as hashes. Changing the client secret therefore makes every user sign in again. The file needs Node.js 22.13 or later (`node:sqlite`), and one server process at a time.
 
-The server refreshes each user's Backlog access token itself before it expires, so an MCP client only has to refresh its own token. MCP access tokens last one hour, and refresh tokens 90 days from their last use.
+The server refreshes each user's Backlog access token itself before it expires, so an MCP client only has to refresh its own token. MCP access tokens last seven days, and refresh tokens 90 days from their last use.
 
 #### Example
 

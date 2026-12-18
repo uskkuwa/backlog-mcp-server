@@ -524,8 +524,7 @@ describe('createOAuthRoutes', () => {
       expect(json.access_token).not.toBe('bl-at');
       expect(json.refresh_token).not.toBe('bl-rt');
       expect(json.token_type).toBe('bearer');
-      expect(json.expires_in).toBeLessThanOrEqual(3600);
-      expect(json.expires_in).toBeGreaterThan(3590);
+      expect(json.expires_in).toBe(7 * 24 * 60 * 60);
     });
 
     it('rejects mismatched resource in token exchange', async () => {
@@ -719,7 +718,7 @@ describe('createOAuthRoutes', () => {
         expect(res.status).toBe(200);
         const json = await res.json();
         expect(json.refresh_token).not.toBe('mcp-refresh-1');
-        expect(json.expires_in).toBe(3600);
+        expect(json.expires_in).toBe(7 * 24 * 60 * 60);
         expect(store.getMcpToken(json.access_token)?.grantId).toBe(grantId);
       });
 

@@ -9,7 +9,7 @@ import type { TokenStore, OAuthClientInfo } from './tokenStore.js';
 import { logger } from '../utils/logger.js';
 
 const AUTH_CODE_TTL_MS = 10 * 60 * 1000;
-const ACCESS_TOKEN_TTL_MS = 60 * 60 * 1000;
+const ACCESS_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const REFRESH_TOKEN_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 const LOCALHOST_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
 const SUPPORTED_AUTH_METHODS = ['client_secret_post', 'none'];
